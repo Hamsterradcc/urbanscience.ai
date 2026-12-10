@@ -21,7 +21,12 @@
   const day = (s) => String(s || '').slice(0, 10);
   // the visitor's own calendar day (not the UTC day), the same as on the City Computing Collective
   const localDay = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
-  const validDay = (s) => /^\d{4}-\d{2}-\d{2}/.test(String(s || '')) && !Number.isNaN(Date.parse(day(s)));
+  // a real calendar day, so 2026-02-30 is rejected the same way the Python build rejects it
+  const validDay = (s) => {
+    if (!/^\d{4}-\d{2}-\d{2}/.test(String(s || ''))) return false;
+    const t = new Date(`${day(s)}T00:00:00Z`);
+    return !Number.isNaN(t.getTime()) && t.toISOString().slice(0, 10) === day(s);
+  };
 
   const { link, rewrite } = window.SiteLinks || { link: (h) => h, rewrite: () => {} };
 
