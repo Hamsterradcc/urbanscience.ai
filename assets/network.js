@@ -122,6 +122,7 @@
         box.querySelector('[data-slot="cells"]').hidden = false;
         const empty = box.querySelector('[data-slot="empty"]');
         if (empty) empty.hidden = true;
+        box.hidden = false;
         const follow = box.querySelector('[data-slot="follow"]');
         if (follow) follow.hidden = false;
       }
