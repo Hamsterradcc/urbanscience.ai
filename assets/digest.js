@@ -21,6 +21,8 @@
   const list = (rows) => `<ul class="dg-list">${rows.join('')}</ul>`;
   const a = (it) => `<a href="${esc(link(it.url))}">${esc(it.title)}</a>`;
 
+  const weekName = (w) => `Week ${String(w).split('-W')[1]}, ${String(w).split('-W')[0]}`;
+
   function section(title, body) { return `<section class="dg-sec"><h3>${esc(title)}</h3>${body}</section>`; }
 
   function render(d) {
@@ -42,7 +44,7 @@
       parts.push(section('New and updated releases', list(d.releases.map((i) => `<li>${a(i)} <span class="dg-date">${esc(KIND[i.kind])} ${esc(i.label)} on ${esc(SHORT[i.source] || i.source)}, ${esc(fmt(i.date))}</span></li>`))));
     }
     const c = d.counts;
-    $('#dg-body').innerHTML = `<header class="dg-head"><h2>Week ${esc(d.week.split('-W')[1])}, ${esc(d.week.split('-W')[0])}</h2>`
+    $('#dg-body').innerHTML = `<header class="dg-head"><h2>${esc(weekName(d.week))}</h2>`
       + `<p>${esc(fmt(d.start))} to ${esc(fmt(d.end))}. ${esc(plural(c.discussions, 'new discussion', 'new discussions'))} and ${esc(plural(c.releases, 'release', 'releases'))}.</p></header>${parts.join('')}`;
     document.title = `Weekly digest ${d.week} — Urban Science AI Lab`;
   }
@@ -61,7 +63,7 @@
     if (wanted && current.week !== wanted) $('#dg-note').hidden = false;
     if (data) render(data); else $('#dg-body').innerHTML = '<p>This digest could not be loaded. Try again later.</p>';
     $('#dg-archive-list').innerHTML = digests.map((d) =>
-      `<li><a href="${esc(page(d.week))}"${d.week === current.week ? ' aria-current="page"' : ''}>${esc(d.week)}<span>${esc(fmt(d.start))} to ${esc(fmt(d.end))}</span></a></li>`).join('');
+      `<li><a href="${esc(page(d.week))}"${d.week === current.week ? ' aria-current="page"' : ''}>${esc(weekName(d.week))}<span>${esc(fmt(d.start))} to ${esc(fmt(d.end))}</span></a></li>`).join('');
     if (window.NET) window.NET.rewrite(root);
   });
 })();
