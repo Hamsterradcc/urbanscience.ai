@@ -4,13 +4,13 @@
 Reads the public data of the City Computing Collective (CCC), XUrbanAI and UrbanProbe and writes:
 
   data/activity.json            newest 200 items, plus counts the home page shows
-  data/digests/YYYY-Www.json    one weekly digest per week with activity (never rewritten)
+  data/digests/YYYY-Www.json    one weekly digest per week with activity (the most recent completed week is rewritten on every run, older ones are frozen)
   data/digests/index.json       list of digests, newest first (the archive on digest.html)
   feeds/network.xml             every item, newest 50
   feeds/theme-<slug>.xml        one per shared research theme (8)
   feeds/direction-<key>.xml     one per research direction (data/network.json)
   feeds/digest.xml              one item per weekly digest, newest first
-  sitemap.xml                   static pages plus one entry per digest
+  sitemap.xml                   the static pages
 
 Usage:
   python scripts/build_network.py                       production URLs
@@ -18,16 +18,17 @@ Usage:
   python scripts/build_network.py --from-dir SITES --examples --now 2026-10-19   local test with example data
   --out DIR     write somewhere other than the repository root (for tests)
 
-If any source cannot be loaded, or anything unexpected goes wrong before the first write, the script says why and
-exits 0 without writing anything. A record that cannot be used (no number, no date, ...) is skipped with a warning.
+If any source cannot be loaded, or anything unexpected goes wrong before the first write, the script says why (a ::warning::
+line, plus a note in $GITHUB_STEP_SUMMARY when that is set) and exits 0 without writing anything. A record that cannot be used (no number, no date, ...) is skipped with a warning.
 Characters that XML 1.0 forbids are removed from all text. Every feed is parsed before anything is written.
 --examples needs --out, so that example items can never overwrite the real files.
-It exits 1 when a research theme is not mapped to a direction in data/network.json.
+A research theme that is not mapped to a direction in data/network.json is reported with a ::warning:: line and has no direction.
 The output depends only on the input and on --now (default: the current UTC time), so the same
 input gives byte-identical files.
 """
 import argparse
 import json
+import os
 import re
 import sys
 import urllib.request
@@ -83,6 +84,18 @@ def escape(s, entities=None):
 
 def warn(msg):
     print(f"Warning: {msg}")
+
+
+def notice(msg):
+    """A GitHub Actions warning that shows on the run page, also noted in the step summary when there is one."""
+    print(f"::warning::{msg}")
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if path:
+        try:
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(f"- {msg}\n")
+        except OSError:
+            pass
 
 
 # ---------------------------------------------------------------- loading
@@ -208,9 +221,9 @@ def entry_items(site, reg, e, by_id, known):
     url = f"{base}/entry.html?registry={reg['key']}&id={e['id']}"
     out = []
     if e.get("status") == "released":
-        log = [c for c in as_list(e.get("changelog")) if isinstance(c, dict)] or [
-            {"version": e.get("version"), "date": e.get("released"), "note": ""}]
-        log = sorted(log, key=lambda c: (str(c.get("date")), str(c.get("version"))))
+        # a version is dated by its own changelog line, else by "released" (never by "updated")
+        log = [c for c in as_list(e.get("changelog")) if isinstance(c, dict)] or [{"version": e.get("version"), "note": ""}]
+        log = sorted(({**c, "date": c.get("date") or e.get("released")} for c in log), key=lambda c: (str(c["date"]), str(c.get("version"))))
         for n, c in enumerate(log):
             if not c.get("date"):
                 continue
@@ -224,7 +237,9 @@ def entry_items(site, reg, e, by_id, known):
                 "version": str(c.get("version")), "first": n == 0, "note": clip(c.get("note"), 200),
             })
     elif e.get("status") == "deprecated":
-        when = e.get("updated") or e.get("released")
+        # dated by "updated", else the latest changelog date, else "released"
+        logged = [c["date"] for c in as_list(e.get("changelog")) if isinstance(c, dict) and c.get("date")]
+        when = e.get("updated") or (max(logged, key=str) if logged else None) or e.get("released")
         if when:
             if day_of(when) is None:
                 raise ValueError(f"deprecation date {str(when)[:30]!r}")
@@ -244,8 +259,12 @@ def build_items(ccc_tax, discussions, regs):
     themes = [{"slug": t["slug"], "label": t["label"]} for t in ccc_tax["themes"]]
     label_to_slug = {t["label"]: t["slug"] for t in themes}
     known = set(label_to_slug.values())
+    # the Collective's own category names ("Questions", not GitHub's "Q&A"); unknown slugs keep GitHub's name
+    cat_labels = {c["slug"]: c["label"] for c in as_list(ccc_tax.get("categories"))
+                  if isinstance(c, dict) and isinstance(c.get("slug"), str) and isinstance(c.get("label"), str)}
     items, upcoming = [], []
-    stats = {"discussions": 0, "people": 0, "releases": {}}
+    # undatedCalls: opportunities with no usable deadline (for example "Rolling"). Like on the Collective's site they count as open.
+    stats = {"discussions": 0, "people": 0, "undatedCalls": 0, "releases": {}}
 
     for d in discussions:
         stats["discussions"] += 1
@@ -256,16 +275,18 @@ def build_items(ccc_tax, discussions, regs):
         items.append({
             "id": f"ccc-{d['number']}", "source": "ccc", "kind": "discussion", "title": line(d["title"]), "url": url,
             "date": iso(parse_dt(d["createdAt"])), "themes": slugs,
-            "label": line(d.get("categoryName") or d.get("category", "")), "summary": clip(d.get("excerpt")),
+            "label": line(cat_labels.get(d.get("category")) or d.get("categoryName") or d.get("category", "")), "summary": clip(d.get("excerpt")),
         })
         f = d.get("fields") if isinstance(d.get("fields"), dict) else {}
-        if d.get("category") == "opportunities" and f.get("deadline"):
-            when = day_of(f["deadline"])
+        if d.get("category") == "opportunities":
+            when = day_of(f.get("deadline"))
+            if when is None:
+                stats["undatedCalls"] += 1
             if when:
                 upcoming.append({"kind": "deadline", "title": line(d["title"]), "url": url, "date": when,
                                  "label": line(f.get("kind") or "Open call"), "themes": slugs})
-            else:
-                warn(f"discussion {d['number']}: the deadline {str(f['deadline'])[:30]!r} is not a date and was left out")
+            elif f.get("deadline"):
+                warn(f"discussion {d['number']}: the deadline {str(f['deadline'])[:30]!r} is not a date and was left out of the dated lists")
         if d.get("category") == "events-meetups" and f.get("date"):
             when = day_of(f["date"])
             if when:
@@ -296,20 +317,23 @@ def build_items(ccc_tax, discussions, regs):
 
 
 def check_directions(netmap, themes):
+    """Returns (problems, notices). A problem stops the build. A theme that no direction lists, or a listed theme
+    that the Collective no longer has, is only a notice: it has no direction until data/network.json is updated."""
     dirs = netmap.get("directions") or {}
     mapped = {s for v in dirs.values() for s in v}
     slugs = {t["slug"] for t in themes}
     missing = sorted(slugs - mapped)
     unknown = sorted(mapped - slugs)
-    problems = []
+    problems, notices = [], []
     if missing:
-        problems.append("themes not mapped to any direction in data/network.json: " + ", ".join(missing))
+        notices.append("Research theme(s) with no direction in data/network.json: " + ", ".join(missing)
+                       + ". They are left out of the direction pages and feeds until each is added to a direction.")
     if unknown:
-        problems.append("data/network.json maps unknown themes: " + ", ".join(unknown))
+        notices.append("data/network.json lists theme(s) the Collective does not have: " + ", ".join(unknown) + ". They are ignored.")
     for key in dirs:
         if key not in (netmap.get("labels") or {}):
             problems.append(f"direction '{key}' has no label in data/network.json")
-    return problems
+    return problems, notices
 
 
 # ---------------------------------------------------------------- digest
@@ -342,7 +366,8 @@ def build_digest(items, upcoming, posts, now):
     ][:UNANSWERED_MAX]
 
     def window(kind, days):
-        lo, hi = today.isoformat(), (today + timedelta(days=days)).isoformat()
+        # looks ahead from the day after the week ended, so rewriting the digest later gives the same text
+        lo, hi = (end + timedelta(days=1)).isoformat(), (end + timedelta(days=1 + days)).isoformat()
         return [{"title": u["title"], "url": u["url"], "date": u["date"], "label": u["label"]}
                 for u in upcoming if u["kind"] == kind and lo <= u["date"] <= hi]
 
@@ -462,9 +487,11 @@ def plan_outputs(args, now, out):
     netmap = deep_clean(json.loads((ROOT / "data" / "network.json").read_text(encoding="utf-8")))
     posts = usable_discussions(ccc_disc)
     themes, items, upcoming, stats = build_items(ccc_tax, posts, regs)
-    problems = check_directions(netmap, themes)
+    problems, notices = check_directions(netmap, themes)
     if problems:
         return {}, problems
+    for n in notices:
+        notice(n)
     theme_labels = {t["slug"]: t["label"] for t in themes}
     files = {}
 
@@ -482,7 +509,7 @@ def plan_outputs(args, now, out):
             pass
     files["data/activity.json"] = json_text(body)
 
-    # digests (an existing digest is never rewritten; an empty week writes nothing)
+    # digests: the most recent completed week is rewritten on every run (late items get in), older ones stay as written
     ddir = out / "data" / "digests"
     by_week = {}
     for p in sorted(ddir.glob("????-W??.json")):
@@ -493,7 +520,10 @@ def plan_outputs(args, now, out):
         except (ValueError, TypeError, KeyError):
             warn(f"{p.name} is not a usable digest and was left out of the index.")
     digest = build_digest(items, upcoming, posts, now)
-    if digest and digest["week"] not in by_week and not (ddir / f"{digest['week']}.json").exists():
+    if digest:
+        old = by_week.get(digest["week"])
+        if isinstance(old, dict) and {**old, "generated": None} == {**digest, "generated": None}:
+            digest["generated"] = old.get("generated")  # unchanged content keeps its date, so the bytes do not change
         by_week[digest["week"]] = digest
         files[f"data/digests/{digest['week']}.json"] = json_text(digest)
     digests = [by_week[w] for w in sorted(by_week, reverse=True)]
@@ -518,7 +548,7 @@ def plan_outputs(args, now, out):
         sel = [e for e, i in zip(entries, items) if set(slugs) & set(i["themes"])]
         feeds[f"direction-{key}.xml"] = feed_xml(
             f"Urban Science AI Lab: {label}", f"{SITE}/research.html#{key}",
-            f"Discussions and releases on the themes of this research direction: {', '.join(theme_labels[s] for s in slugs)}.",
+            f"Discussions and releases on the themes of this research direction: {', '.join(theme_labels[s] for s in slugs if s in theme_labels)}.",
             f"{SITE}/feeds/direction-{key}.xml", sel)
     feeds["digest.xml"] = feed_xml(
         "Urban Science AI Lab: weekly network digest", f"{SITE}/digest.html",
@@ -528,15 +558,10 @@ def plan_outputs(args, now, out):
         files[f"feeds/{name}"] = text
 
     # sitemap
-    urls = [f"{SITE}/{p}" for p in STATIC_PAGES] + [f"{SITE}/digest.html?w={d['week']}" for d in digests]
+    # digest.html?w=... pages have digest.html as their canonical address, so only the page itself is listed
     lines = ['<?xml version="1.0" encoding="UTF-8"?>', '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">']
-    for u in urls:
-        extra = ""
-        m = re.search(r"\?w=(\d{4}-W\d{2})$", u)
-        if m:
-            end = next(d["end"] for d in digests if d["week"] == m.group(1))
-            extra = f"<lastmod>{(datetime.fromisoformat(end) + timedelta(days=1)).date().isoformat()}</lastmod>"
-        lines.append(f"  <url><loc>{escape(u)}</loc>{extra}</url>")
+    for p in STATIC_PAGES:
+        lines.append(f"  <url><loc>{escape(f'{SITE}/{p}')}</loc></url>")
     lines += ["</urlset>", ""]
     files["sitemap.xml"] = "\n".join(lines)
     return files, []
@@ -565,13 +590,13 @@ def main():
             if rel.endswith(".xml"):
                 ElementTree.fromstring(text.encode("utf-8"))
     except SourceError as e:
-        print(f"Skipped: could not load a source. {e}")
+        notice(f"Skipped: could not load a source. {e} Nothing was written.")
         return 0
     except ElementTree.ParseError as e:
-        print(f"Skipped: a generated file is not well-formed XML ({e}). Nothing was written.")
+        notice(f"Skipped: a generated file is not well-formed XML ({e}). Nothing was written.")
         return 0
     except Exception as e:  # unexpected data: keep the old files rather than fail every run
-        print(f"Skipped: the data could not be processed ({type(e).__name__}: {e}). Nothing was written.")
+        notice(f"Skipped: the data could not be processed ({type(e).__name__}: {e}). Nothing was written.")
         return 0
     if problems:
         for p in problems:
