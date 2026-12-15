@@ -1,5 +1,5 @@
 /* Urban Science AI Lab - live view of the network.
-   Normally reads data/activity.json, which scripts/build_network.py refreshes every few hours from the public data of the
+   Normally reads data/activity.json, which scripts/build_network.py refreshes at least once a day from the public data of the
    City Computing Collective, XUrbanAI and UrbanProbe. If that file is missing, or when ?src=example is in the address, it
    builds the same items in the browser from the sites' own files (all served with open CORS).
    data/network.json maps research directions to the shared research themes.
@@ -19,6 +19,14 @@
   const ex = example ? 'examples/' : '';
   const qs = example ? '&src=example' : '';
   const day = (s) => String(s || '').slice(0, 10);
+  // the visitor's own calendar day (not the UTC day), the same as on the City Computing Collective
+  const localDay = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  // a real calendar day, so 2026-02-30 is rejected the same way the Python build rejects it
+  const validDay = (s) => {
+    if (!/^\d{4}-\d{2}-\d{2}/.test(String(s || ''))) return false;
+    const t = new Date(`${day(s)}T00:00:00Z`);
+    return !Number.isNaN(t.getTime()) && t.toISOString().slice(0, 10) === day(s);
+  };
 
   const { link, rewrite } = window.SiteLinks || { link: (h) => h, rewrite: () => {} };
 
@@ -28,16 +36,22 @@
     const bySlug = Object.fromEntries(themes.map((t) => [t.label, t.slug]));
     const known = new Set(themes.map((t) => t.slug));
     const items = [], upcoming = [];
-    const stats = { discussions: 0, people: 0, releases: { xurbanai: 0, urbanprobe: 0 } };
+    // the Collective's own category names ("Questions", not GitHub's "Q&A"); unknown slugs keep GitHub's name
+    const catLabel = Object.fromEntries(((tax && tax.categories) || []).map((c) => [c.slug, c.label]));
+    // undatedCalls: opportunities with no usable deadline (for example "Rolling"). They count as open, as on the Collective.
+    const stats = { discussions: 0, people: 0, undatedCalls: 0, releases: { xurbanai: 0, urbanprobe: 0 } };
     ((disc && disc.discussions) || []).forEach((d) => {
       stats.discussions += 1;
       if (d.category === 'introductions' && d.directory) stats.people += 1;
       const slugs = (d.themes || []).map((l) => bySlug[l]).filter(Boolean);
       const url = `${SITES.ccc.base}/post.html?n=${d.number}${qs}`;
-      items.push({ id: `ccc-${d.number}`, source: 'ccc', kind: 'discussion', title: d.title, url, date: d.createdAt, themes: slugs, label: d.categoryName || d.category, summary: d.excerpt || '' });
+      items.push({ id: `ccc-${d.number}`, source: 'ccc', kind: 'discussion', title: d.title, url, date: d.createdAt, themes: slugs, label: catLabel[d.category] || d.categoryName || d.category, summary: d.excerpt || '' });
       const f = d.fields || {};
-      if (d.category === 'opportunities' && f.deadline) upcoming.push({ kind: 'deadline', title: d.title, url, date: f.deadline, label: f.kind || 'Open call', themes: slugs });
-      if (d.category === 'events-meetups' && f.date) upcoming.push({ kind: 'event', title: d.title, url, date: f.date, label: f.format || 'Event', themes: slugs });
+      if (d.category === 'opportunities') {
+        if (validDay(f.deadline)) upcoming.push({ kind: 'deadline', title: d.title, url, date: day(f.deadline), label: f.kind || 'Open call', themes: slugs });
+        else stats.undatedCalls += 1;
+      }
+      if (d.category === 'events-meetups' && validDay(f.date)) upcoming.push({ kind: 'event', title: d.title, url, date: day(f.date), label: f.format || 'Event', themes: slugs });
     });
     regs.forEach(({ site, data, schema }) => {
       if (!data || !schema) return;
@@ -48,14 +62,18 @@
           const url = `${SITES[site].base}/entry.html?registry=${r.key}&id=${e.id}${qs}`;
           if (e.status === 'released') {
             stats.releases[site] += 1;
-            const log = (e.changelog && e.changelog.length ? e.changelog : [{ version: e.version, date: e.released, note: '' }])
-              .slice().sort((a, b) => String(a.date).localeCompare(String(b.date)) || String(a.version).localeCompare(String(b.version)));
+            // a version is dated by its own changelog line, else by "released" (never by "updated")
+            const log = (e.changelog && e.changelog.length ? e.changelog : [{ version: e.version, note: '' }])
+              .map((c) => ({ ...c, date: c.date || e.released }))
+              .sort((a, b) => String(a.date).localeCompare(String(b.date)) || String(a.version).localeCompare(String(b.version)));
             log.forEach((c, n) => {
               if (!c.date) return;
               items.push({ id: `${site}-${r.key}-${e.id}-v${c.version}`, source: site, kind: 'release', title: `${e.title} v${c.version}`, url, date: c.date, themes: slugs, label: r.singular, summary: e.summary || '', version: String(c.version), first: n === 0, note: c.note || '' });
             });
           } else if (e.status === 'deprecated') {
-            const when = e.updated || e.released;
+            // dated by "updated", else the latest changelog date, else "released"
+            const logged = (e.changelog || []).map((c) => c.date).filter(Boolean).sort();
+            const when = e.updated || logged[logged.length - 1] || e.released;
             if (!when) return;
             const next = entries.find((x) => x.id === e.replaced_by);
             items.push({ id: `${site}-${r.key}-${e.id}-deprecated`, source: site, kind: 'deprecation', title: `Deprecated: ${e.title}`, url, date: when, themes: slugs, label: r.singular, summary: `This ${r.singular} is no longer maintained.${next ? ` It was replaced by ${next.title}.` : ''}` });
@@ -107,8 +125,9 @@
     // home page: counts across the network
     const box = document.querySelector('[data-network-stats]');
     if (box) {
-      const today = new Date().toISOString().slice(0, 10);
-      const open = (upcoming || []).filter((u) => day(u.date) >= today).length;
+      // open: dated deadlines and events that are today or later, plus calls with no date (like the Collective's home page)
+      const today = localDay();
+      const open = (upcoming || []).filter((u) => day(u.date) >= today).length + (stats.undatedCalls || 0);
       const rel = stats.releases || {};
       const cells = [
         ['XUrbanAI releases', rel.xurbanai || 0, `${SITES.xurbanai.base}/index.html`],
@@ -122,6 +141,7 @@
         box.querySelector('[data-slot="cells"]').hidden = false;
         const empty = box.querySelector('[data-slot="empty"]');
         if (empty) empty.hidden = true;
+        box.hidden = false;
         const follow = box.querySelector('[data-slot="follow"]');
         if (follow) follow.hidden = false;
       }

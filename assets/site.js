@@ -25,6 +25,13 @@
       if (n !== h) a.setAttribute('href', n);
     });
   }
+  // a preview of example data must not be indexed
+  if (example) {
+    var robots = document.createElement('meta');
+    robots.setAttribute('name', 'robots');
+    robots.setAttribute('content', 'noindex');
+    document.head.appendChild(robots);
+  }
   window.SiteLinks = { example: example, link: link, rewrite: rewrite };
   if (example) {
     var run = function () {

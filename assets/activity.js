@@ -22,9 +22,16 @@
   };
 
   // "New since your last visit": a stored time, never required
-  const KEY = 'usai:lastVisit';
+  // The baseline is read once per browser tab (sessionStorage), so opening another page and coming back does not reset it.
+  const KEY = 'usai:lastVisit' + (NET.example ? ':example' : '');
   let previous = null;
-  try { previous = localStorage.getItem(KEY); } catch (e) { /* storage blocked: show nothing */ }
+  try {
+    const base = sessionStorage.getItem('visitBaseline:' + KEY);
+    if (base !== null) previous = base || null;
+    else { previous = localStorage.getItem(KEY); sessionStorage.setItem('visitBaseline:' + KEY, previous || ''); }
+  } catch (e) { /* storage blocked: show nothing */ }
+  // a stored value that is not a date, or lies in the future, counts as "no previous visit"
+  if (previous && !(Date.parse(previous) < Date.now() + 864e5)) previous = null;
   const stamp = () => { try { localStorage.setItem(KEY, new Date().toISOString()); } catch (e) { /* ignore */ } };
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') stamp(); });
   window.addEventListener('pagehide', stamp);
@@ -149,6 +156,8 @@
     });
 
     $('#act-loading').hidden = true;
+    // unknown site, theme or direction values in the address are dropped once, so the address matches what is shown
+    if (themes.length) syncUrl();
     render(true);
   });
 })();
